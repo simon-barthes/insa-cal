@@ -1,0 +1,48 @@
+name: Refresh INSA calendar
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Generate calendar.ics
+        env:
+          ADE_URL: ${{ secrets.ADE_URL }}
+        run: node build.ts
+
+      - name: Commit if the schedule changed
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # ADE change DTSTAMP / LAST-MODIFIED a chaque export : on les ignore pour savoir si un cours a vraiment change.
+          if git cat-file -e HEAD:calendar.ics 2>/dev/null && \
+             diff -q <(git show HEAD:calendar.ics | tr -d '\r' | sed -z 's/\n //g' | grep -vE '^(DTSTAMP|LAST-MODIFIED)') \
+                     <(tr -d '\r' < calendar.ics | sed -z 's/\n //g' | grep -vE '^(DTSTAMP|LAST-MODIFIED)') >/dev/null; then
+            echo "Aucun changement d'emploi du temps."
+            git checkout -- calendar.ics
+          else
+            git add calendar.ics
+            git commit -m "refresh calendar"
+          fi
+          # GitHub coupe les crons apres 60 jours sans commit : petit commit vide tous les 30 jours (vacances).
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt 2592000 ]; then
+            git commit --allow-empty -m "keepalive"
+          fi
+          git push
